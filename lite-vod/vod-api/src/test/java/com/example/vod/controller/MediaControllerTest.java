@@ -13,6 +13,7 @@ import com.example.vod.controller.dto.PlaySignatureResponse;
 import com.example.vod.controller.dto.UploadSignatureResponse;
 import com.example.vod.common.domain.media.AssetType;
 import com.example.vod.common.domain.media.MediaStatus;
+import com.example.vod.service.InternalTokenValidator;
 import com.example.vod.service.MediaService;
 import com.example.vod.service.PlaySignatureService;
 import com.example.vod.service.UploadSignatureService;
@@ -54,6 +55,9 @@ class MediaControllerTest {
     private MediaService mediaService;
 
     @MockBean
+    private com.example.vod.service.MediaReplayService mediaReplayService;
+
+    @MockBean
     private PlaySignatureService playSignatureService;
 
     @MockBean
@@ -68,6 +72,9 @@ class MediaControllerTest {
 
     @MockBean
     private com.example.vod.common.storage.MinioStorage minioStorage;
+
+    @MockBean
+    private InternalTokenValidator tokenValidator;
 
     @Test
     void uploadSignatureShouldReturnDto() throws Exception {
@@ -382,6 +389,7 @@ class MediaControllerTest {
         return new MediaDto(
                 1L,
                 "f7c2a1b0e9d84f6a",
+                "debug",
                 AssetType.VIDEO,
                 "raw/f7c2a1b0e9d84f6a/source.mp4",
                 "lesson01.mp4",

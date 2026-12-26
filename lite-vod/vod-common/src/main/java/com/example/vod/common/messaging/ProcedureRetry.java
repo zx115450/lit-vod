@@ -1,14 +1,6 @@
 package com.example.vod.common.messaging;
 
-import org.springframework.amqp.core.BindingBuilder;
-import org.springframework.amqp.core.Declarable;
 import org.springframework.amqp.core.Declarables;
-import org.springframework.amqp.core.DirectExchange;
-import org.springframework.amqp.core.Queue;
-import org.springframework.amqp.core.QueueBuilder;
-
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * 转码失败的延迟重试拓扑（声明交换机 / 队列 / 绑定关系）。
@@ -42,7 +34,7 @@ public final class ProcedureRetry {
     public static final String DLQ_ROUTING_KEY = "vod.procedure.dlq";
 
     /** 每一档延迟的步长：第 n 次失败等待 n × 5 秒（如 attempt=1 → 5s，attempt=2 → 10s）。 */
-    public static final int DELAY_STEP_MILLIS = 5_000;
+    public static final int DELAY_STEP_MILLIS = TaskRetry.DELAY_STEP_MILLIS;
 
     private ProcedureRetry() {
     }
@@ -53,13 +45,12 @@ public final class ProcedureRetry {
      * @param attempt 本次失败时的尝试次数（从 1 起）；小于 1 时按第 1 次计算
      */
     public static int delayMillis(int attempt) {
-        int safeAttempt = Math.max(attempt, 1);
-        return Math.multiplyExact(safeAttempt, DELAY_STEP_MILLIS);
+        return TaskRetry.delayMillis(attempt);
     }
 
     /** 等待队列名：vod.procedure.retry.{延迟毫秒}ms，例如 vod.procedure.retry.5000ms。 */
     public static String queueName(int delayMillis) {
-        return "vod.procedure.retry." + delayMillis + "ms";
+        return TaskRetry.queueName(TaskRetry.Pipeline.PROCEDURE, delayMillis);
     }
 
     /**
@@ -67,7 +58,7 @@ public final class ProcedureRetry {
      * 与等待队列名相同，Direct 交换机按键精确路由到对应 TTL 队列。
      */
     public static String routingKey(int attempt) {
-        return queueName(delayMillis(attempt));
+        return TaskRetry.routingKey(TaskRetry.Pipeline.PROCEDURE, attempt);
     }
 
     /**
@@ -79,37 +70,6 @@ public final class ProcedureRetry {
      * @param maxAttempts 最大尝试次数；≤0 时默认按 3
      */
     public static Declarables declarables(int maxAttempts) {
-        int max = maxAttempts <= 0 ? 3 : maxAttempts;
-
-        // ---------- 1) 延迟重试：交换机 + 多档 TTL 等待队列 ----------
-        DirectExchange exchange = new DirectExchange(EXCHANGE_NAME);
-        List<Declarable> declarables = new ArrayList<>();
-        declarables.add(exchange);
-
-        // attempt=1 → 5s 队列；attempt=2 → 10s 队列；…；不到 maxAttempts 那一次
-        for (int attempt = 1; attempt < max; attempt++) {
-            int delayMs = delayMillis(attempt);
-            String name = queueName(delayMs);
-
-            // 等待队列：没有消费者；消息到期后靠「死信」弹回业务队列
-            Queue queue = QueueBuilder.durable(name)
-                    .ttl(delayMs) // 消息在队列里最多存活 delayMs，到期触发死信
-                    .deadLetterExchange(RabbitConfig.EXCHANGE_NAME)   // 死信发到业务交换机
-                    .deadLetterRoutingKey(RabbitConfig.ROUTING_KEY) // 再进 vod.procedure
-                    .build();
-            declarables.add(queue);
-            // routingKey 用队列名本身：发到 vod.retry + 该 key → 精确进这一档等待队列
-            declarables.add(BindingBuilder.bind(queue).to(exchange).with(name));
-        }
-
-        // ---------- 2) 次数用尽：死信交换机 + DLQ（不再指回业务队列）----------
-        DirectExchange deadExchange = new DirectExchange(DEAD_EXCHANGE);
-        Queue deadQueue = QueueBuilder.durable(DLQ_NAME).build();
-        declarables.add(deadExchange);
-        declarables.add(deadQueue);
-        declarables.add(BindingBuilder.bind(deadQueue).to(deadExchange).with(DLQ_ROUTING_KEY));
-
-        // Declarables：把上面交换机/队列/绑定打包成一个 Bean，Spring 启动时一并声明
-        return new Declarables(declarables);
+        return TaskRetry.declarables(TaskRetry.Pipeline.PROCEDURE, maxAttempts);
     }
 }

@@ -1,9 +1,12 @@
 server:
   port: 8082
+  shutdown: graceful
 
 spring:
   application:
     name: vod-worker
+  lifecycle:
+    timeout-per-shutdown-phase: 90s
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:192.168.150.104}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:lite_vod}?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${MYSQL_USER:root}
@@ -24,6 +27,7 @@ spring:
         acknowledge-mode: manual
         # 每 Worker 容器并发 1~2，避免 CPU 打满拖垮同机 API
         concurrency: ${WORKER_CONCURRENCY:1}
+        prefetch: 1
         # 监听器未 ack 就抛异常时立即重投，只兜底「延迟入队失败」
         default-requeue-rejected: true
 
@@ -85,6 +89,18 @@ mybatis:
   configuration:
     map-underscore-to-camel-case: true
   type-handlers-package: com.example.vod.common.domain.media
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+  metrics:
+    tags:
+      application: vod-worker
 
 logging:
   level:

@@ -1,9 +1,12 @@
 server:
   port: 8080
+  shutdown: graceful
 
 spring:
   application:
     name: vod-api
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   datasource:
     url: jdbc:mysql://${MYSQL_HOST:192.168.150.104}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:lite_vod}?useUnicode=true&characterEncoding=utf-8&useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true
     username: ${MYSQL_USER:root}
@@ -40,10 +43,30 @@ play-sign:
 
 # 上传配置（二期）：multipart-enabled 由配置绑定，关闭时接口返回 501
 vod:
-  # L4：书城 BFF 调 /internal/medias/** 时须带 X-Internal-Token（与 BOOKSTORE_MEDIA_TOKEN 同值）
+  # L4：书城 SDK 调 /internal/medias/** 时带 X-Internal-Token + X-App-Id。
+  # appId 以 apps 下的 YAML 键为准（bookstore / academy）；Token 可按应用单独轮换。
+  # 未带 X-App-Id 时仍按 Token 反查；都未命中再回退全局 token（appId=default）。
   internal:
     token: ${VOD_INTERNAL_TOKEN:dev-internal-token-change-me}
     enabled: ${VOD_INTERNAL_ENABLED:true}
+    apps:
+      bookstore:
+        token: ${VOD_APP_BOOKSTORE_TOKEN:${VOD_INTERNAL_TOKEN:dev-internal-token-change-me}}
+        max-storage-bytes: ${VOD_APP_BOOKSTORE_MAX_STORAGE_BYTES:0}
+        max-transcode-seconds: ${VOD_APP_BOOKSTORE_MAX_TRANSCODE_SECONDS:0}
+        sign-qps: ${VOD_APP_BOOKSTORE_SIGN_QPS:50}
+      academy:
+        token: ${VOD_APP_ACADEMY_TOKEN:}
+        max-storage-bytes: ${VOD_APP_ACADEMY_MAX_STORAGE_BYTES:0}
+        max-transcode-seconds: ${VOD_APP_ACADEMY_MAX_TRANSCODE_SECONDS:0}
+        sign-qps: ${VOD_APP_ACADEMY_SIGN_QPS:50}
+  lifecycle:
+    enabled: ${VOD_LIFECYCLE_ENABLED:true}
+    uploading-ttl-minutes: ${VOD_UPLOADING_TTL_MINUTES:120}
+    failed-retention-days: ${VOD_FAILED_RETENTION_DAYS:7}
+    stuck-minutes: ${VOD_STUCK_MINUTES:30}
+    scan-interval-ms: ${VOD_LIFECYCLE_SCAN_MS:300000}
+    batch-size: 50
   upload:
     multipart-enabled: ${VOD_UPLOAD_MULTIPART_ENABLED:true}
     min-part-size: ${VOD_UPLOAD_MIN_PART_SIZE:5242880}      # 5 MiB
@@ -62,6 +85,18 @@ vod:
     seconds: ${VOD_PREVIEW_SECONDS:30}
     max-seconds: ${VOD_PREVIEW_MAX_SECONDS:1800}
   # 播放清单以 media.media_url 为准（master.m3u8 或 index.m3u8）。
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+  metrics:
+    tags:
+      application: vod-api
 
 logging:
   level:

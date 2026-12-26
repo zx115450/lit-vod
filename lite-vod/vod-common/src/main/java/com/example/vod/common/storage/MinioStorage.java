@@ -94,10 +94,21 @@ public class MinioStorage {
      * <p>expiry 钳制在 1 秒～2 小时（与 {@link #presignedPut} 上限一致）。
      */
     public String presignedGet(String objectKey, Duration expiry) {
+        return presignedGet(presignClient, objectKey, expiry);
+    }
+
+    /**
+     * 用内网 endpoint 签发 GET，供 Nginx 回源私有桶（Host 须与 proxy_pass 一致）。
+     */
+    public String presignedGetInternal(String objectKey, Duration expiry) {
+        return presignedGet(minioClient, objectKey, expiry);
+    }
+
+    private String presignedGet(MinioClient client, String objectKey, Duration expiry) {
         try {
             long raw = expiry == null ? 60L : expiry.toSeconds();
             int seconds = (int) Math.max(1, Math.min(raw, TimeUnit.HOURS.toSeconds(2)));
-            return presignClient.getPresignedObjectUrl(
+            return client.getPresignedObjectUrl(
                     GetPresignedObjectUrlArgs.builder()
                             .method(Method.GET)
                             .bucket(props.bucket())

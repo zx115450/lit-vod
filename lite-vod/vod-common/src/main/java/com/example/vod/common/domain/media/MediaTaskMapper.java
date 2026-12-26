@@ -28,6 +28,10 @@ public interface MediaTaskMapper {
             "FROM media_task WHERE media_id = #{mediaId} AND status IN (0, 1)")
     List<MediaTask> findPendingByMediaId(Long mediaId);
 
+    @Select("SELECT id, media_id, file_id, type, status, attempt, payload, error_msg, created_at, finished_at " +
+            "FROM media_task WHERE file_id = #{fileId} ORDER BY id DESC LIMIT 1")
+    MediaTask findLatestByFileId(@Param("fileId") String fileId);
+
     @Insert("INSERT INTO media_task (media_id, file_id, type, status, attempt, payload) " +
             "VALUES (#{mediaId}, #{fileId}, #{type}, #{status}, #{attempt}, #{payload})")
     @Options(useGeneratedKeys = true, keyProperty = "id", keyColumn = "id")
@@ -51,8 +55,27 @@ public interface MediaTaskMapper {
                        @Param("errorMsg") String errorMsg);
 
     /**
+     * 延迟重试等待中：任务回到 PENDING，保留 attempt，清空 finished_at，便于删除接口识别进行中。
+     */
+    @Update("UPDATE media_task SET status = #{status}, error_msg = #{errorMsg}, finished_at = NULL WHERE id = #{id}")
+    int updateRetryWait(@Param("id") Long id,
+                        @Param("status") MediaTaskStatus status,
+                        @Param("errorMsg") String errorMsg);
+
+    /**
+     * 人工重放：attempt 归零，状态回到 PENDING。
+     */
+    @Update("UPDATE media_task SET status = 0, attempt = 0, error_msg = NULL, finished_at = NULL WHERE id = #{id}")
+    int resetForReplay(@Param("id") Long id);
+
+    /**
      * 按 media_id 硬删所有任务行（步骤 14：删除媒资）。
      */
     @Delete("DELETE FROM media_task WHERE media_id = #{mediaId}")
     int deleteByMediaId(@Param("mediaId") Long mediaId);
+
+    @Select("SELECT id, media_id, file_id, type, status, attempt, payload, error_msg, created_at, finished_at "
+            + "FROM media_task WHERE status IN (0, 1) AND created_at < #{before} "
+            + "ORDER BY created_at ASC LIMIT #{limit}")
+    List<MediaTask> findStuck(@Param("before") java.time.LocalDateTime before, @Param("limit") int limit);
 }

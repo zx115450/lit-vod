@@ -4,6 +4,7 @@ import com.example.vod.common.config.AbrProperties;
 import com.example.vod.common.config.PreviewProperties;
 import com.example.vod.worker.callback.CallbackNotifier;
 import com.example.vod.worker.callback.CallbackPayload;
+import com.example.vod.worker.config.TranscodeLimiter;
 import com.example.vod.worker.config.WorkerProperties;
 import com.example.vod.common.domain.media.MediaMapper;
 import com.example.vod.common.domain.media.MediaStatus;
@@ -17,8 +18,9 @@ import com.example.vod.common.domain.media.MediaTaskType;
 import com.example.vod.worker.ffmpeg.FfmpegService;
 import com.example.vod.worker.ffmpeg.PreviewPlaylistBuilder;
 import com.example.vod.worker.ffmpeg.TranscodeException;
-import com.example.vod.common.messaging.ProcedureRetry;
 import com.example.vod.common.messaging.ProcedureTaskMessage;
+import com.example.vod.common.messaging.RabbitConfig;
+import com.example.vod.common.messaging.TaskRetry;
 import com.example.vod.worker.process.CommandTimeoutException;
 import com.example.vod.common.storage.MinioStorage;
 import com.example.vod.common.storage.ObjectKeys;
@@ -36,9 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Comparator;
 import java.util.List;
-import java.util.stream.Stream;
 
 /**
  * 转码任务消费者，对应步骤 09 消费逻辑。
@@ -69,6 +69,8 @@ public class ProcedureConsumer {
     private final PreviewProperties previewProperties;
     private final CallbackNotifier callbackNotifier;
     private final RabbitTemplate rabbitTemplate;
+    private final TaskRetrySupport retrySupport;
+    private final TranscodeLimiter transcodeLimiter;
 
     public ProcedureConsumer(MediaMapper mediaMapper,
                              MediaTaskMapper mediaTaskMapper,
@@ -79,7 +81,9 @@ public class ProcedureConsumer {
                              AbrProperties abrProperties,
                              PreviewProperties previewProperties,
                              CallbackNotifier callbackNotifier,
-                             RabbitTemplate rabbitTemplate) {
+                             RabbitTemplate rabbitTemplate,
+                             TaskRetrySupport retrySupport,
+                             TranscodeLimiter transcodeLimiter) {
         this.mediaMapper = mediaMapper;
         this.mediaTaskMapper = mediaTaskMapper;
         this.deadLetterMapper = deadLetterMapper;
@@ -90,6 +94,8 @@ public class ProcedureConsumer {
         this.previewProperties = previewProperties;
         this.callbackNotifier = callbackNotifier;
         this.rabbitTemplate = rabbitTemplate;
+        this.retrySupport = retrySupport;
+        this.transcodeLimiter = transcodeLimiter;
     }
 
     @RabbitListener(queues = "${worker.queue-name:vod.procedure}", concurrency = "${worker.concurrency:1}")
@@ -101,13 +107,28 @@ public class ProcedureConsumer {
         log.info("received task fileId={} taskId={} taskType={} progressive={}",
                 fileId, taskId, message.taskType(), message.isProgressive());
 
+        boolean entered = false;
+        try {
+            entered = transcodeLimiter.tryEnter(30_000L);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            channel.basicNack(deliveryTag, false, true);
+            return;
+        }
+        if (!entered) {
+            log.info("transcode slot unavailable, requeue fileId={} shuttingDown={}",
+                    fileId, transcodeLimiter.shuttingDown());
+            channel.basicNack(deliveryTag, false, true);
+            return;
+        }
+
         Path workDir = Path.of(props.tempDir(), fileId);
         int attempt = 0;
         try {
             MediaTask task = mediaTaskMapper.findById(taskId);
             if (task == null) {
                 log.warn("task not found, ack and drop: taskId={}", taskId);
-                ack(channel, deliveryTag);
+                TaskRetrySupport.ack(channel, deliveryTag);
                 return;
             }
 
@@ -123,11 +144,7 @@ public class ProcedureConsumer {
                 String msg = String.format("duration %.0fs exceeds limit %ds", duration, props.maxDurationSec());
                 log.warn("duration over limit, park dead letter without retry: fileId={} {}", fileId, msg);
                 failTaskAndMedia(taskId, fileId, msg);
-                try {
-                    parkPoison(message, attempt, msg, channel, deliveryTag);
-                } catch (Exception parkError) {
-                    throw new DeadLetterParkException(parkError);
-                }
+                parkPoison(message, attempt, msg, channel, deliveryTag);
                 return;
             }
 
@@ -138,12 +155,13 @@ public class ProcedureConsumer {
                 case LADDER -> doLadder(message, workDir, duration, startTime, channel, deliveryTag);
                 default -> doFull(message, workDir, duration, startTime, channel, deliveryTag);
             }
-        } catch (DeadLetterParkException e) {
+        } catch (TaskRetrySupport.DeadLetterParkException e) {
             throw e;
         } catch (Exception e) {
             handleFailure(message, attempt, e, channel, deliveryTag);
         } finally {
-            cleanup(workDir);
+            WorkDirCleaner.cleanup(workDir);
+            transcodeLimiter.leave();
         }
     }
 
@@ -168,7 +186,7 @@ public class ProcedureConsumer {
         mediaTaskMapper.updateFinished(taskId, MediaTaskStatus.SUCCESS, null);
         log.info("task success fileId={} taskId={} duration={}s mode=FULL", fileId, taskId, duration);
         callbackNotifier.notifyAsync(CallbackPayload.processed(fileId, coverUrl, duration));
-        ack(channel, deliveryTag);
+        TaskRetrySupport.ack(channel, deliveryTag);
     }
 
     /**
@@ -205,8 +223,8 @@ public class ProcedureConsumer {
                     fileId, message.mediaId(), message.objectKey(), ladderTask.getId(),
                     ProcedureTaskMessage.TaskType.LADDER, true, message.previewSeconds());
             rabbitTemplate.convertAndSend(
-                    com.example.vod.common.messaging.RabbitConfig.EXCHANGE_NAME,
-                    com.example.vod.common.messaging.RabbitConfig.ROUTING_KEY,
+                    RabbitConfig.EXCHANGE_NAME,
+                    RabbitConfig.ROUTING_KEY,
                     ladderMessage);
             log.info("ladder task dispatched fileId={} ladderTaskId={}", fileId, ladderTask.getId());
         } catch (Exception e) {
@@ -215,7 +233,7 @@ public class ProcedureConsumer {
         }
 
         callbackNotifier.notifyAsync(CallbackPayload.processed(fileId, coverUrl, duration));
-        ack(channel, deliveryTag);
+        TaskRetrySupport.ack(channel, deliveryTag);
     }
 
     /**
@@ -241,7 +259,7 @@ public class ProcedureConsumer {
         mediaTaskMapper.updateFinished(taskId, MediaTaskStatus.SUCCESS, null);
         log.info("task success fileId={} taskId={} duration={}s mode=LADDER -> FINISHED", fileId, taskId, duration);
         callbackNotifier.notifyAsync(CallbackPayload.processed(fileId, coverUrl, duration));
-        ack(channel, deliveryTag);
+        TaskRetrySupport.ack(channel, deliveryTag);
     }
 
     private void uploadTranscodeOutputs(String fileId, Path workDir, Integer previewSeconds) throws IOException {
@@ -397,9 +415,8 @@ public class ProcedureConsumer {
     }
 
     /**
-     * 可重试失败：ack 掉原消息，再投到 attempt×5 秒的等待队列，到期死信回业务队列。
-     * 次数用尽：先落 procedure_dead_letter，再把原消息送进 vod.procedure.dlq，然后 ack。
-     * 落库或死信投递失败时不 ack，交给监听器按 default-requeue-rejected 立即重投。
+     * 可重试失败：媒资 / 任务先标 FAILED，再由 {@link TaskRetrySupport} 投等待队列并 ack。
+     * 次数用尽：落 procedure_dead_letter，进 DLQ，失败回调，然后 ack。
      */
     private void handleFailure(ProcedureTaskMessage message, int attempt, Throwable cause,
                                Channel channel, long deliveryTag) throws IOException {
@@ -411,19 +428,23 @@ public class ProcedureConsumer {
 
         failTaskAndMedia(taskId, fileId, errorMsg);
 
-        int effectiveAttempt = Math.max(attempt, 1);
-        if (effectiveAttempt < props.maxAttempts()) {
-            int delayMs = ProcedureRetry.delayMillis(effectiveAttempt);
+        boolean retried = retrySupport.completeFailure(
+                TaskRetry.Pipeline.PROCEDURE,
+                message,
+                taskId,
+                attempt,
+                props.maxAttempts(),
+                errorMsg,
+                false,
+                () -> persistDeadLetter(message, attempt, errorMsg),
+                channel,
+                deliveryTag);
+        if (retried) {
             log.info("delay retry fileId={} taskId={} attempt={} delayMs={}",
-                    fileId, taskId, effectiveAttempt, delayMs);
-            rabbitTemplate.convertAndSend(
-                    ProcedureRetry.EXCHANGE_NAME,
-                    ProcedureRetry.routingKey(effectiveAttempt),
-                    message);
-            ack(channel, deliveryTag);
-        } else {
-            parkPoison(message, effectiveAttempt, errorMsg, channel, deliveryTag);
+                    fileId, taskId, Math.max(attempt, 1), TaskRetry.delayMillis(attempt));
+            return;
         }
+        callbackNotifier.notifyAsync(CallbackPayload.failed(fileId, errorMsg));
     }
 
     /**
@@ -432,6 +453,21 @@ public class ProcedureConsumer {
      */
     private void parkPoison(ProcedureTaskMessage message, int attempt, String errorMsg,
                             Channel channel, long deliveryTag) throws IOException {
+        retrySupport.completeFailure(
+                TaskRetry.Pipeline.PROCEDURE,
+                message,
+                message.taskId(),
+                attempt,
+                props.maxAttempts(),
+                errorMsg,
+                true,
+                () -> persistDeadLetter(message, attempt, errorMsg),
+                channel,
+                deliveryTag);
+        callbackNotifier.notifyAsync(CallbackPayload.failed(message.fileId(), errorMsg));
+    }
+
+    private void persistDeadLetter(ProcedureTaskMessage message, int attempt, String errorMsg) {
         ProcedureDeadLetter row = new ProcedureDeadLetter();
         row.setTaskId(message.taskId());
         row.setMediaId(message.mediaId());
@@ -443,11 +479,8 @@ public class ProcedureConsumer {
         row.setAttempt(Math.max(attempt, 1));
         row.setErrorMsg(CommandTimeoutException.truncate(errorMsg, ERROR_MSG_MAX));
         deadLetterMapper.upsert(row);
-
-        log.warn("park dead letter fileId={} taskId={} attempt={}", message.fileId(), message.taskId(), row.getAttempt());
-        rabbitTemplate.convertAndSend(ProcedureRetry.DEAD_EXCHANGE, ProcedureRetry.DLQ_ROUTING_KEY, message);
-        callbackNotifier.notifyAsync(CallbackPayload.failed(message.fileId(), errorMsg));
-        ack(channel, deliveryTag);
+        log.warn("park dead letter fileId={} taskId={} attempt={}",
+                message.fileId(), message.taskId(), row.getAttempt());
     }
 
     private void failTaskAndMedia(Long taskId, String fileId, String rawErrorMsg) {
@@ -465,35 +498,5 @@ public class ProcedureConsumer {
         }
         String msg = e.getMessage();
         return msg == null ? e.getClass().getSimpleName() : msg;
-    }
-
-    /**
-     * 时长超限已经决定停放。停放失败时不要再走可重试失败，否则会把坏片重新投回等待队列。
-     */
-    private static final class DeadLetterParkException extends RuntimeException {
-        private DeadLetterParkException(Throwable cause) {
-            super(cause);
-        }
-    }
-
-    private static void ack(Channel channel, long deliveryTag) throws IOException {
-        channel.basicAck(deliveryTag, false);
-    }
-
-    private static void cleanup(Path workDir) {
-        if (workDir == null || !Files.exists(workDir)) {
-            return;
-        }
-        try (Stream<Path> paths = Files.walk(workDir)) {
-            paths.sorted(Comparator.reverseOrder())
-                    .forEach(p -> {
-                        try {
-                            Files.deleteIfExists(p);
-                        } catch (IOException ignore) {
-                        }
-                    });
-        } catch (IOException e) {
-            log.warn("cleanup workDir failed: {}", workDir, e);
-        }
     }
 }

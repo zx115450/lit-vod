@@ -30,15 +30,24 @@ public class PlaySignatureService {
     private final PlaySignService playSignService;
     private final PreviewProperties previewProperties;
     private final MinioStorage minioStorage;
+    private final MediaAccessGuard accessGuard;
+    private final QuotaService quotaService;
+    private final VodMetrics metrics;
 
     public PlaySignatureService(MediaMapper mediaMapper,
                                 PlaySignService playSignService,
                                 PreviewProperties previewProperties,
-                                MinioStorage minioStorage) {
+                                MinioStorage minioStorage,
+                                MediaAccessGuard accessGuard,
+                                QuotaService quotaService,
+                                VodMetrics metrics) {
         this.mediaMapper = mediaMapper;
         this.playSignService = playSignService;
         this.previewProperties = previewProperties;
         this.minioStorage = minioStorage;
+        this.accessGuard = accessGuard;
+        this.quotaService = quotaService;
+        this.metrics = metrics;
     }
 
     /**
@@ -51,8 +60,8 @@ public class PlaySignatureService {
         if (fileId == null || fileId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "fileId is required");
         }
-        Media media = Optional.ofNullable(mediaMapper.findByFileId(fileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId));
+        quotaService.checkSignRate();
+        Media media = accessGuard.requireVisible(fileId);
 
         AssetType assetType = media.getAssetType() != null ? media.getAssetType() : AssetType.VIDEO;
         if (assetType != AssetType.VIDEO) {
@@ -90,6 +99,7 @@ public class PlaySignatureService {
         String playUrl = String.format("%s%s?e=%d&exper=%d&sign=%s",
                 stripTrailingSlash(playSignService.publicBase()), path, expireAt, experSeconds, sign);
 
+        metrics.playSign();
         return new PlaySignatureResponse(fileId, playUrl, sign, expireAt);
     }
 

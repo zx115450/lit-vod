@@ -12,6 +12,7 @@ import com.example.vod.common.domain.media.MediaTaskStatus;
 import com.example.vod.common.domain.media.MediaTaskType;
 import com.example.vod.common.domain.media.ProcedureDeadLetterMapper;
 import com.example.vod.common.domain.media.SplitRule;
+import com.example.vod.common.domain.media.TaskDeadLetterMapper;
 import com.example.vod.common.messaging.DocumentSplitTaskMessage;
 import com.example.vod.common.messaging.ProcedureTaskMessage;
 import com.example.vod.common.messaging.RabbitConfig;
@@ -54,6 +55,7 @@ class MediaServiceTest {
     private MediaMapper mediaMapper;
     private MediaTaskMapper mediaTaskMapper;
     private ProcedureDeadLetterMapper deadLetterMapper;
+    private TaskDeadLetterMapper taskDeadLetterMapper;
     private MinioStorage minioStorage;
     private RabbitTemplate rabbitTemplate;
     private AbrProperties abrProperties;
@@ -65,6 +67,7 @@ class MediaServiceTest {
         mediaMapper = mock(MediaMapper.class);
         mediaTaskMapper = mock(MediaTaskMapper.class);
         deadLetterMapper = mock(ProcedureDeadLetterMapper.class);
+        taskDeadLetterMapper = mock(TaskDeadLetterMapper.class);
         minioStorage = mock(MinioStorage.class);
         rabbitTemplate = mock(RabbitTemplate.class);
         abrProperties = mock(AbrProperties.class);
@@ -78,7 +81,8 @@ class MediaServiceTest {
                 new ImageCommitStrategy(mediaMapper, mediaTaskMapper, rabbitTemplate)
         ));
         mediaService = new MediaService(
-                mediaMapper, mediaTaskMapper, deadLetterMapper, minioStorage, registry);
+                mediaMapper, mediaTaskMapper, deadLetterMapper, taskDeadLetterMapper, minioStorage, registry,
+                TestFixtures.guard(mediaMapper), TestFixtures.quota(mediaMapper), TestFixtures.metrics());
     }
 
     @Test
@@ -447,6 +451,7 @@ class MediaServiceTest {
         verify(minioStorage).removePrefix(ObjectKeys.hlsPrefix(fileId));
         verify(minioStorage).removePrefix(ObjectKeys.cover(fileId));
         verify(deadLetterMapper).deleteByMediaId(media.getId());
+        verify(taskDeadLetterMapper).deleteByMediaId(media.getId());
         verify(mediaTaskMapper).deleteByMediaId(media.getId());
         verify(mediaMapper).deleteByFileId(fileId);
     }
@@ -474,6 +479,7 @@ class MediaServiceTest {
         verify(mediaTaskMapper).deleteByMediaId(c2.getId());
         verify(mediaMapper).deleteByParentFileId(fileId);
         verify(deadLetterMapper).deleteByMediaId(parent.getId());
+        verify(taskDeadLetterMapper).deleteByMediaId(parent.getId());
         verify(mediaTaskMapper).deleteByMediaId(parent.getId());
         verify(mediaMapper).deleteByFileId(fileId);
     }
@@ -598,8 +604,8 @@ class MediaServiceTest {
     void listShouldReturnPaginatedResult() {
         String fileId = "f7c2a1b0e9d84f6a";
         Media media = processingMedia(fileId, "lesson01.mp4", 2048L, AssetType.VIDEO);
-        when(mediaMapper.countByFilename("lesson")).thenReturn(1L);
-        when(mediaMapper.pageByFilename("lesson", 0, 10)).thenReturn(List.of(media));
+        when(mediaMapper.countByFilename("lesson", null)).thenReturn(1L);
+        when(mediaMapper.pageByFilename("lesson", null, 0, 10)).thenReturn(List.of(media));
 
         PageResult<MediaDto> result = mediaService.list("lesson", 1, 10);
 
@@ -613,7 +619,7 @@ class MediaServiceTest {
 
     @Test
     void listShouldClampPageParams() {
-        when(mediaMapper.countByFilename(null)).thenReturn(0L);
+        when(mediaMapper.countByFilename(null, null)).thenReturn(0L);
 
         PageResult<MediaDto> result = mediaService.list(null, 0, 200);
 

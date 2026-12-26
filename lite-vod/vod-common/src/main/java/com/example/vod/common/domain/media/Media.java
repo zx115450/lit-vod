@@ -16,6 +16,8 @@ public class Media {
 
     private Long id;
     private String fileId;
+    /** 调用方应用标识：bookstore / academy / debug / default。 */
+    private String appId;
     /** 资产类型，缺省 VIDEO。 */
     private AssetType assetType;
     private String objectKey;
@@ -39,6 +41,8 @@ public class Media {
     private Integer ladderStatus;
     /** 试看秒数：上传方指定；null/0 表示不生成试看清单。 */
     private Integer previewSeconds;
+    /** 未完成 multipart 的 uploadId；complete / abort / TTL 清理后清空。 */
+    private String multipartUploadId;
     private String errorMsg;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;

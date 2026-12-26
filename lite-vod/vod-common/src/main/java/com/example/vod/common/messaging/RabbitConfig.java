@@ -20,7 +20,7 @@ import org.springframework.context.annotation.Configuration;
  *   <li>{@code vod.document.split} — DOCUMENT 切章（与转码隔离）</li>
  *   <li>{@code vod.image.thumbnail} — IMAGE 缩略图（与转码隔离）</li>
  * </ul>
- * 交换机均为直连 {@code vod.direct}。失败延迟重试见 {@link ProcedureRetry}（仅 procedure）。
+ * 交换机均为直连 {@code vod.direct}。失败延迟重试见 {@link TaskRetry}（三条业务队列共用）。
  */
 @Configuration
 public class RabbitConfig {

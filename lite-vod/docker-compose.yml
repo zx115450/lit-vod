@@ -70,8 +70,8 @@ services:
       - |
         until mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"; do sleep 1; done
         mc mb -p local/vod
-        # Nginx 直反 ts 需要源站可 GET；学员入口仍是 :80（勿把 :9000 当播放地址）
-        mc anonymous set download local/vod/hls || true
+        # 桶保持私有；播放由 Nginx 验签后带内网短链回源，勿把 :9000 当播放地址
+        mc anonymous set none local/vod || true
     networks:
       - lite-vod
 

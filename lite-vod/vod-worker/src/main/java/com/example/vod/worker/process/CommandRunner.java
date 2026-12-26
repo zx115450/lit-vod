@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * 用 {@link ProcessBuilder} 调外部命令的最小封装。
@@ -35,11 +36,20 @@ public class CommandRunner {
     private static final long READER_JOIN_MS = 5_000L;
 
     private final CommandProperties commandProperties;
+    private final AtomicReference<Process> current = new AtomicReference<>();
 
     public CommandRunner(CommandProperties commandProperties) {
         this.commandProperties = commandProperties == null
                 ? new CommandProperties()
                 : commandProperties;
+    }
+
+    /** 优雅停机：打断当前 ffmpeg / ffprobe。 */
+    public void destroyCurrent() {
+        Process process = current.getAndSet(null);
+        if (process != null && process.isAlive()) {
+            destroy(process, List.of("ffmpeg"));
+        }
     }
 
     /**
@@ -61,6 +71,7 @@ public class CommandRunner {
 
         log.debug("run cmd: {} (workDir={})", command, workDir);
         Process process = pb.start();
+        current.set(process);
 
         OutputReader reader = new OutputReader(
                 process.getInputStream(), commandProperties.maxOutputChars());
@@ -81,6 +92,7 @@ public class CommandRunner {
             interrupted = e;
             destroy(process, command);
         } finally {
+            current.compareAndSet(process, null);
             joinReader(readerThread);
         }
 

@@ -49,7 +49,8 @@ class UploadSignatureServiceTest {
         mediaMapper = mock(MediaMapper.class);
         minioStorage = mock(MinioStorage.class);
         uploadProps = new UploadProperties(true, 5L * 1024 * 1024, 64L * 1024 * 1024, 10L * 1024 * 1024);
-        service = new UploadSignatureService(mediaMapper, minioStorage, uploadProps);
+        service = new UploadSignatureService(mediaMapper, minioStorage, uploadProps,
+                TestFixtures.quota(mediaMapper), TestFixtures.guard(mediaMapper), TestFixtures.metrics());
     }
 
     // ==================== 首期整对象上传 ====================
@@ -185,7 +186,8 @@ class UploadSignatureServiceTest {
     @Test
     void createMultipartShouldThrow501WhenDisabled() {
         UploadProperties disabled = new UploadProperties(false, 5L * 1024 * 1024, 64L * 1024 * 1024, 10L * 1024 * 1024);
-        UploadSignatureService svc = new UploadSignatureService(mediaMapper, minioStorage, disabled);
+        UploadSignatureService svc = new UploadSignatureService(mediaMapper, minioStorage, disabled,
+                TestFixtures.quota(mediaMapper), TestFixtures.guard(mediaMapper), TestFixtures.metrics());
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class, () ->
                 svc.createMultipart(new MultipartUploadRequest("f.mp4", "video/mp4", 100_000_000, 10_000_000)));

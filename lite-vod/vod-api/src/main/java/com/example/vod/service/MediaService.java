@@ -7,6 +7,7 @@ import com.example.vod.common.domain.media.MediaStatus;
 import com.example.vod.common.domain.media.MediaTaskMapper;
 import com.example.vod.common.domain.media.ProcedureDeadLetterMapper;
 import com.example.vod.common.domain.media.SplitRule;
+import com.example.vod.common.domain.media.TaskDeadLetterMapper;
 import com.example.vod.common.storage.MinioStorage;
 import com.example.vod.common.storage.ObjectKeys;
 import com.example.vod.controller.dto.ChapterDto;
@@ -31,19 +32,31 @@ public class MediaService {
     private final MediaMapper mediaMapper;
     private final MediaTaskMapper mediaTaskMapper;
     private final ProcedureDeadLetterMapper deadLetterMapper;
+    private final TaskDeadLetterMapper taskDeadLetterMapper;
     private final MinioStorage minioStorage;
     private final CommitStrategyRegistry commitStrategyRegistry;
+    private final MediaAccessGuard accessGuard;
+    private final QuotaService quotaService;
+    private final VodMetrics metrics;
 
     public MediaService(MediaMapper mediaMapper,
                         MediaTaskMapper mediaTaskMapper,
                         ProcedureDeadLetterMapper deadLetterMapper,
+                        TaskDeadLetterMapper taskDeadLetterMapper,
                         MinioStorage minioStorage,
-                        CommitStrategyRegistry commitStrategyRegistry) {
+                        CommitStrategyRegistry commitStrategyRegistry,
+                        MediaAccessGuard accessGuard,
+                        QuotaService quotaService,
+                        VodMetrics metrics) {
         this.mediaMapper = mediaMapper;
         this.mediaTaskMapper = mediaTaskMapper;
         this.deadLetterMapper = deadLetterMapper;
+        this.taskDeadLetterMapper = taskDeadLetterMapper;
         this.minioStorage = minioStorage;
         this.commitStrategyRegistry = commitStrategyRegistry;
+        this.accessGuard = accessGuard;
+        this.quotaService = quotaService;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -74,22 +87,29 @@ public class MediaService {
     public MediaDto commit(String fileId, String filename, Boolean progressiveOverride,
                            Integer previewSecondsOverride, AssetType requestAssetType,
                            SplitRule splitRule) {
-        Media media = Optional.ofNullable(mediaMapper.findByFileId(fileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId));
+        Media media = accessGuard.requireVisible(fileId);
 
         if (media.getStatus() == MediaStatus.FINISHED || media.getStatus() == MediaStatus.PLAYABLE) {
             return toDto(media);
         }
 
         if (!minioStorage.head(media.getObjectKey())) {
+            metrics.commitRejected();
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "未找到上传对象，请先完成直传: " + media.getObjectKey());
         }
 
         long size = minioStorage.statSize(media.getObjectKey());
         if (size > MAX_SIZE_BYTES) {
+            metrics.commitRejected();
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "file size exceeds limit: " + size);
+        }
+        long alreadyCounted = media.getSize() == null ? 0L : media.getSize();
+        quotaService.checkStorage(Math.max(0L, size - alreadyCounted));
+        AssetType quotaType = media.getAssetType() != null ? media.getAssetType() : AssetType.VIDEO;
+        if (quotaType == AssetType.VIDEO) {
+            quotaService.checkTranscode();
         }
 
         if (!mediaTaskMapper.findPendingByMediaId(media.getId()).isEmpty()) {
@@ -110,22 +130,23 @@ public class MediaService {
 
         Media updated = Optional.ofNullable(mediaMapper.findByFileId(fileId))
                 .orElseThrow(() -> new IllegalStateException("media disappeared after commit: " + fileId));
+        metrics.commitOk();
         return toDto(updated);
     }
 
     public MediaDto detail(String fileId) {
-        Media media = Optional.ofNullable(mediaMapper.findByFileId(fileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId));
-        return toDto(media);
+        return toDto(accessGuard.requireVisible(fileId));
+    }
+
+    public Media requireVisible(String fileId) {
+        return accessGuard.requireVisible(fileId);
     }
 
     /**
      * DOCUMENT 章目录。父不存在 → 404；PROCESSING / FAILED / 无子章 → 200 + 空数组。
      */
     public ChaptersResponse listChapters(String sourceFileId) {
-        Media parent = Optional.ofNullable(mediaMapper.findByFileId(sourceFileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                        "media not found: " + sourceFileId));
+        Media parent = accessGuard.requireVisible(sourceFileId);
         // 非 DOCUMENT 也可查询（无子章则空）；便于书城轮询时不区分状态
         List<ChapterDto> chapters = mediaMapper.findChaptersByParentFileId(parent.getFileId()).stream()
                 .map(this::toChapterDto)
@@ -142,8 +163,7 @@ public class MediaService {
      */
     @Transactional
     public void delete(String fileId) {
-        Media media = Optional.ofNullable(mediaMapper.findByFileId(fileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId));
+        Media media = accessGuard.requireVisible(fileId);
 
         if (media.getStatus() == MediaStatus.PROCESSING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -178,6 +198,7 @@ public class MediaService {
                 continue;
             }
             deadLetterMapper.deleteByMediaId(chapter.getId());
+            taskDeadLetterMapper.deleteByMediaId(chapter.getId());
             mediaTaskMapper.deleteByMediaId(chapter.getId());
         }
         if (type == AssetType.DOCUMENT) {
@@ -185,6 +206,7 @@ public class MediaService {
         }
 
         deadLetterMapper.deleteByMediaId(media.getId());
+        taskDeadLetterMapper.deleteByMediaId(media.getId());
         mediaTaskMapper.deleteByMediaId(media.getId());
         mediaMapper.deleteByFileId(fileId);
     }
@@ -200,12 +222,15 @@ public class MediaService {
             pageSize = 100;
         }
         int offset = (pageNo - 1) * pageSize;
-        long total = mediaMapper.countByFilename(name);
+        String appFilter = com.example.vod.caller.CallerContext.enforceOwnership()
+                ? com.example.vod.caller.CallerContext.currentAppId()
+                : null;
+        long total = mediaMapper.countByFilename(name, appFilter);
         List<MediaDto> records;
         if (total == 0) {
             records = List.of();
         } else {
-            records = mediaMapper.pageByFilename(name, offset, pageSize).stream()
+            records = mediaMapper.pageByFilename(name, appFilter, offset, pageSize).stream()
                     .map(this::toDto)
                     .toList();
         }
@@ -218,6 +243,7 @@ public class MediaService {
         return new MediaDto(
                 media.getId(),
                 media.getFileId(),
+                media.getAppId(),
                 assetType,
                 media.getObjectKey(),
                 media.getFilename(),

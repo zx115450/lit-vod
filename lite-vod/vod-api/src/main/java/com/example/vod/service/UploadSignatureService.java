@@ -35,13 +35,22 @@ public class UploadSignatureService {
     private final MediaMapper mediaMapper;
     private final MinioStorage minioStorage;
     private final UploadProperties uploadProps;
+    private final QuotaService quotaService;
+    private final MediaAccessGuard accessGuard;
+    private final VodMetrics metrics;
 
     public UploadSignatureService(MediaMapper mediaMapper,
                                    MinioStorage minioStorage,
-                                   UploadProperties uploadProps) {
+                                   UploadProperties uploadProps,
+                                   QuotaService quotaService,
+                                   MediaAccessGuard accessGuard,
+                                   VodMetrics metrics) {
         this.mediaMapper = mediaMapper;
         this.minioStorage = minioStorage;
         this.uploadProps = uploadProps;
+        this.quotaService = quotaService;
+        this.accessGuard = accessGuard;
+        this.metrics = metrics;
     }
 
     @Transactional
@@ -62,16 +71,20 @@ public class UploadSignatureService {
                     "assetType " + type + " cannot be created via upload; CHAPTER is produced by split worker");
         }
 
+        quotaService.checkStorage(0);
+
         String fileId = IdGenerator.fileId();
         String objectKey = ObjectKeys.raw(fileId, type.defaultExtension());
 
         Media media = new Media();
         media.setFileId(fileId);
+        media.setAppId(com.example.vod.caller.CallerContext.currentAppId());
         media.setAssetType(type);
         media.setMimeType(type.defaultMimeType());
         media.setObjectKey(objectKey);
         media.setStatus(MediaStatus.UPLOADING);
         mediaMapper.insert(media);
+        metrics.uploadSignature();
 
         // 先落库再签发 URL；若落库失败，不会留下未登记的对象键。
         long expireAt = Instant.now().plus(DEFAULT_EXPIRY).getEpochSecond();
@@ -104,6 +117,8 @@ public class UploadSignatureService {
                     "partCount exceeds 10000: " + partCount + ", increase partSize");
         }
 
+        quotaService.checkStorage(contentLength);
+
         AssetType type;
         try {
             type = AssetType.fromParam(request.assetType());
@@ -124,6 +139,7 @@ public class UploadSignatureService {
 
         Media media = new Media();
         media.setFileId(fileId);
+        media.setAppId(com.example.vod.caller.CallerContext.currentAppId());
         media.setAssetType(type);
         media.setMimeType(contentType);
         media.setObjectKey(objectKey);
@@ -131,6 +147,8 @@ public class UploadSignatureService {
         mediaMapper.insert(media);
 
         String uploadId = minioStorage.createMultipartUpload(objectKey, contentType);
+        mediaMapper.updateMultipartUploadId(fileId, uploadId);
+        metrics.uploadSignature();
 
         long expireAt = Instant.now().plus(DEFAULT_EXPIRY).getEpochSecond();
         List<PartUrl> parts = new ArrayList<>(partCount);
@@ -154,10 +172,7 @@ public class UploadSignatureService {
                     "multipart upload is disabled");
         }
 
-        Media media = mediaMapper.findByFileId(fileId);
-        if (media == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId);
-        }
+        Media media = accessGuard.requireVisible(fileId);
         if (media.getStatus() != MediaStatus.UPLOADING) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "media is not in UPLOADING state: " + fileId + " (" + media.getStatus() + ")");
@@ -171,6 +186,7 @@ public class UploadSignatureService {
                 .toList();
 
         minioStorage.completeMultipartUpload(media.getObjectKey(), request.uploadId(), minioParts);
+        mediaMapper.updateMultipartUploadId(fileId, null);
     }
 
     /**
@@ -183,12 +199,10 @@ public class UploadSignatureService {
                     "multipart upload is disabled");
         }
 
-        Media media = mediaMapper.findByFileId(fileId);
-        if (media == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId);
-        }
+        Media media = accessGuard.requireVisible(fileId);
 
         minioStorage.abortMultipartUpload(media.getObjectKey(), request.uploadId());
+        mediaMapper.updateMultipartUploadId(fileId, null);
     }
 
     private long resolvePartSize(long requested) {

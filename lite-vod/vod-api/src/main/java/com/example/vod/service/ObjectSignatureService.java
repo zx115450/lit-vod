@@ -30,18 +30,28 @@ public class ObjectSignatureService {
 
     private final MediaMapper mediaMapper;
     private final MinioStorage minioStorage;
+    private final MediaAccessGuard accessGuard;
+    private final QuotaService quotaService;
+    private final VodMetrics metrics;
 
-    public ObjectSignatureService(MediaMapper mediaMapper, MinioStorage minioStorage) {
+    public ObjectSignatureService(MediaMapper mediaMapper,
+                                  MinioStorage minioStorage,
+                                  MediaAccessGuard accessGuard,
+                                  QuotaService quotaService,
+                                  VodMetrics metrics) {
         this.mediaMapper = mediaMapper;
         this.minioStorage = minioStorage;
+        this.accessGuard = accessGuard;
+        this.quotaService = quotaService;
+        this.metrics = metrics;
     }
 
     public ObjectSignatureResponse sign(String fileId, Integer ttlSeconds) {
         if (fileId == null || fileId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "fileId is required");
         }
-        Media media = Optional.ofNullable(mediaMapper.findByFileId(fileId))
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "media not found: " + fileId));
+        quotaService.checkSignRate();
+        Media media = accessGuard.requireVisible(fileId);
 
         AssetType assetType = media.getAssetType() != null ? media.getAssetType() : AssetType.VIDEO;
         if (!SIGNABLE.contains(assetType)) {
@@ -55,6 +65,7 @@ public class ObjectSignatureService {
         int ttl = resolveTtl(ttlSeconds);
         String objectUrl = minioStorage.presignedGet(media.getObjectKey(), Duration.ofSeconds(ttl));
         long expireAt = Instant.now().getEpochSecond() + ttl;
+        metrics.objectSign();
         return new ObjectSignatureResponse(
                 fileId, objectUrl, media.getObjectKey(), assetType, expireAt);
     }

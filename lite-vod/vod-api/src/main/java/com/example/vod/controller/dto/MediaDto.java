@@ -11,6 +11,7 @@ import java.time.LocalDateTime;
 public record MediaDto(
         Long id,
         String fileId,
+        String appId,
         AssetType assetType,
         String objectKey,
         String filename,

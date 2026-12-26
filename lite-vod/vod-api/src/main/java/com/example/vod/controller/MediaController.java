@@ -13,6 +13,7 @@ import com.example.vod.controller.dto.ObjectSignatureResponse;
 import com.example.vod.controller.dto.PageResult;
 import com.example.vod.controller.dto.PlaySignatureResponse;
 import com.example.vod.controller.dto.UploadSignatureResponse;
+import com.example.vod.service.MediaReplayService;
 import com.example.vod.service.MediaService;
 import com.example.vod.service.ObjectSignatureService;
 import com.example.vod.service.PlaySignatureService;
@@ -39,15 +40,18 @@ public class MediaController {
 
     private final UploadSignatureService uploadSignatureService;
     private final MediaService mediaService;
+    private final MediaReplayService mediaReplayService;
     private final PlaySignatureService playSignatureService;
     private final ObjectSignatureService objectSignatureService;
 
     public MediaController(UploadSignatureService uploadSignatureService,
                            MediaService mediaService,
+                           MediaReplayService mediaReplayService,
                            PlaySignatureService playSignatureService,
                            ObjectSignatureService objectSignatureService) {
         this.uploadSignatureService = uploadSignatureService;
         this.mediaService = mediaService;
+        this.mediaReplayService = mediaReplayService;
         this.playSignatureService = playSignatureService;
         this.objectSignatureService = objectSignatureService;
     }
@@ -206,5 +210,14 @@ public class MediaController {
     public void delete(@PathVariable String fileId) {
         // TODO: 接入管理端鉴权，校验当前用户是否有权操作该 fileId
         mediaService.delete(fileId);
+    }
+
+    /**
+     * 人工重放失败任务（debug）。生产走 {@code POST /internal/medias/{fileId}/replay}。
+     * 将最近一次失败任务 attempt 归零后重新投递到对应业务队列。
+     */
+    @PostMapping("/medias/{fileId}/replay")
+    public MediaDto replay(@PathVariable String fileId) {
+        return mediaReplayService.replay(fileId);
     }
 }

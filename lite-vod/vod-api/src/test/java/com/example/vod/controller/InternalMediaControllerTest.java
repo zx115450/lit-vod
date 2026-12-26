@@ -52,6 +52,9 @@ class InternalMediaControllerTest {
     private InternalTokenValidator tokenValidator;
 
     @MockBean
+    private com.example.vod.service.VodMetrics vodMetrics;
+
+    @MockBean
     private ObjectSignatureService objectSignatureService;
 
     @MockBean
@@ -64,6 +67,9 @@ class InternalMediaControllerTest {
     private MediaService mediaService;
 
     @MockBean
+    private com.example.vod.service.MediaReplayService mediaReplayService;
+
+    @MockBean
     private PlayAuthService playAuthService;
 
     @MockBean
@@ -74,25 +80,26 @@ class InternalMediaControllerTest {
 
     @Test
     void uploadSignatureShouldRequireToken() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", "bookstore");
         when(uploadSignatureService.create(AssetType.DOCUMENT)).thenReturn(
                 new UploadSignatureResponse("doc1", "http://put", "raw/doc1/source.bin", 1710000000L)
         );
 
         mockMvc.perform(get("/internal/medias/upload-signature")
                         .param("assetType", "DOCUMENT")
-                        .header(InternalTokenValidator.HEADER, "tok"))
+                        .header(InternalTokenValidator.HEADER, "tok")
+                        .header(InternalTokenValidator.APP_HEADER, "bookstore"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.fileId").value("doc1"))
                 .andExpect(jsonPath("$.uploadUrl").value("http://put"));
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", "bookstore");
         verify(uploadSignatureService).create(AssetType.DOCUMENT);
     }
 
     @Test
     void multipartUploadSignatureShouldRequireToken() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         when(uploadSignatureService.createMultipart(any(MultipartUploadRequest.class)))
                 .thenReturn(new MultipartUploadSignatureResponse(
                         "f7c2a1b0e9d84f6a",
@@ -118,13 +125,13 @@ class InternalMediaControllerTest {
                 .andExpect(jsonPath("$.uploadId").value("upload-id-abc"))
                 .andExpect(jsonPath("$.partCount").value(3));
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", null);
         verify(uploadSignatureService).createMultipart(any(MultipartUploadRequest.class));
     }
 
     @Test
     void completeMultipartShouldRequireToken() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         doNothing().when(uploadSignatureService)
                 .complete(eq("f7c2a1b0e9d84f6a"), any(CompleteMultipartRequest.class));
 
@@ -136,13 +143,13 @@ class InternalMediaControllerTest {
                                 + "{\"partNumber\":2,\"etag\":\"\\\"b\\\"\"}]}"))
                 .andExpect(status().isOk());
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", null);
         verify(uploadSignatureService).complete(eq("f7c2a1b0e9d84f6a"), any(CompleteMultipartRequest.class));
     }
 
     @Test
     void abortMultipartShouldRequireToken() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         doNothing().when(uploadSignatureService)
                 .abort(eq("f7c2a1b0e9d84f6a"), any(AbortMultipartRequest.class));
 
@@ -152,14 +159,14 @@ class InternalMediaControllerTest {
                         .content("{\"uploadId\":\"uid\"}"))
                 .andExpect(status().isOk());
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", null);
         verify(uploadSignatureService).abort(eq("f7c2a1b0e9d84f6a"), any(AbortMultipartRequest.class));
     }
 
     @Test
     void multipartShouldReturn401WithoutToken() throws Exception {
         doThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid"))
-                .when(tokenValidator).requireValid(isNull());
+                .when(tokenValidator).requireValid(isNull(), isNull());
 
         mockMvc.perform(post("/internal/medias/upload-signature/multipart")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -170,7 +177,7 @@ class InternalMediaControllerTest {
 
     @Test
     void commitShouldRequireToken() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         when(mediaService.commit(eq("doc1"), eq("redis.md"), isNull(), isNull(),
                 eq(AssetType.DOCUMENT), eq(com.example.vod.common.domain.media.SplitRule.MARKDOWN)))
                 .thenReturn(sampleDocDto());
@@ -186,7 +193,7 @@ class InternalMediaControllerTest {
 
     @Test
     void objectUrlShouldRequireTokenAndReturnDto() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         when(objectSignatureService.sign(eq("chap-1"), isNull())).thenReturn(
                 new ObjectSignatureResponse(
                         "chap-1",
@@ -204,12 +211,12 @@ class InternalMediaControllerTest {
                 .andExpect(jsonPath("$.objectUrl").value("http://minio/vod/chap/x/001.md?sig=1"))
                 .andExpect(jsonPath("$.assetType").value("CHAPTER"));
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", null);
     }
 
     @Test
     void playUrlShouldRequireTokenAndReturnDto() throws Exception {
-        doNothing().when(tokenValidator).requireValid("tok");
+        doNothing().when(tokenValidator).requireValid("tok", null);
         when(playSignatureService.sign(eq("vid-1"), eq(true))).thenReturn(
                 new PlaySignatureResponse(
                         "vid-1",
@@ -228,14 +235,14 @@ class InternalMediaControllerTest {
                         .value("http://cdn/hls/vid-1/index.m3u8?e=1710000000&exper=300&sign=abc"))
                 .andExpect(jsonPath("$.signature").value("abc"));
 
-        verify(tokenValidator).requireValid("tok");
+        verify(tokenValidator).requireValid("tok", null);
         verify(playSignatureService).sign("vid-1", true);
     }
 
     @Test
     void playUrlShouldReturn401WithoutToken() throws Exception {
         doThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid"))
-                .when(tokenValidator).requireValid(isNull());
+                .when(tokenValidator).requireValid(isNull(), isNull());
 
         mockMvc.perform(get("/internal/medias/vid-1/play-url").param("preview", "false"))
                 .andExpect(status().isUnauthorized());
@@ -244,7 +251,7 @@ class InternalMediaControllerTest {
     @Test
     void shouldReturn401WithoutToken() throws Exception {
         doThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid"))
-                .when(tokenValidator).requireValid(isNull());
+                .when(tokenValidator).requireValid(isNull(), isNull());
 
         mockMvc.perform(get("/internal/medias/upload-signature").param("assetType", "DOCUMENT"))
                 .andExpect(status().isUnauthorized());
@@ -252,7 +259,7 @@ class InternalMediaControllerTest {
 
     private static MediaDto sampleDocDto() {
         return new MediaDto(
-                1L, "doc1", AssetType.DOCUMENT, "raw/doc1/source.bin", "redis.md",
+                1L, "doc1", "bookstore", AssetType.DOCUMENT, "raw/doc1/source.bin", "redis.md",
                 "application/octet-stream", null, null, null, null, null, null, 100L,
                 MediaStatus.PROCESSING, "处理中", null, null,
                 LocalDateTime.of(2024, 1, 1, 10, 0), LocalDateTime.of(2024, 1, 1, 10, 0)

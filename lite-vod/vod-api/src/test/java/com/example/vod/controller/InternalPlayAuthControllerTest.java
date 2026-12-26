@@ -1,5 +1,6 @@
 package com.example.vod.controller;
 
+import com.example.vod.service.InternalTokenValidator;
 import com.example.vod.service.PlayAuthService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -21,6 +22,12 @@ class InternalPlayAuthControllerTest {
 
     @MockBean
     private PlayAuthService playAuthService;
+
+    @MockBean
+    private com.example.vod.service.VodMetrics vodMetrics;
+
+    @MockBean
+    private InternalTokenValidator tokenValidator;
 
     // PlayGatewayFilter / PlayPlaylistController 在 WebMvcTest 切片中可能装载
     @MockBean

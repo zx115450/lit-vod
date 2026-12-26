@@ -7,7 +7,8 @@ import com.example.vod.common.domain.media.MediaTaskMapper;
 import com.example.vod.common.domain.media.MediaMapper;
 import com.example.vod.common.domain.media.ProcedureDeadLetter;
 import com.example.vod.common.domain.media.ProcedureDeadLetterMapper;
-import com.example.vod.common.messaging.ProcedureRetry;
+import com.example.vod.common.domain.media.TaskDeadLetterMapper;
+import com.example.vod.common.messaging.TaskRetry;
 import com.example.vod.common.messaging.ProcedureTaskMessage;
 import com.example.vod.common.storage.MinioStorage;
 import com.example.vod.worker.callback.CallbackNotifier;
@@ -56,6 +57,8 @@ class ProcedureConsumerRetryTest {
         callbackNotifier = mock(CallbackNotifier.class);
         rabbitTemplate = mock(RabbitTemplate.class);
         channel = mock(Channel.class);
+        TaskRetrySupport retrySupport = new TaskRetrySupport(
+                rabbitTemplate, mock(TaskDeadLetterMapper.class), mediaTaskMapper);
         consumer = new ProcedureConsumer(
                 mediaMapper,
                 mediaTaskMapper,
@@ -66,7 +69,10 @@ class ProcedureConsumerRetryTest {
                 new AbrProperties(false, false, null, null, null, null),
                 new PreviewProperties(false, 30, 1800),
                 callbackNotifier,
-                rabbitTemplate);
+                rabbitTemplate,
+                retrySupport,
+                new com.example.vod.worker.config.TranscodeLimiter(
+                        new WorkerProperties(System.getProperty("java.io.tmpdir"), 3, 21_600, 1)));
     }
 
     @Test
@@ -80,8 +86,8 @@ class ProcedureConsumerRetryTest {
         consumer.onMessage(message, 7L, channel);
 
         verify(rabbitTemplate).convertAndSend(
-                ProcedureRetry.EXCHANGE_NAME,
-                ProcedureRetry.routingKey(1),
+                TaskRetry.EXCHANGE_NAME,
+                TaskRetry.routingKey(TaskRetry.Pipeline.PROCEDURE, 1),
                 message);
         verify(channel).basicAck(7L, false);
         verify(channel, never()).basicReject(anyLong(), anyBoolean());
@@ -100,8 +106,8 @@ class ProcedureConsumerRetryTest {
         consumer.onMessage(message, 7L, channel);
 
         verify(rabbitTemplate).convertAndSend(
-                ProcedureRetry.EXCHANGE_NAME,
-                ProcedureRetry.routingKey(2),
+                TaskRetry.EXCHANGE_NAME,
+                TaskRetry.routingKey(TaskRetry.Pipeline.PROCEDURE, 2),
                 message);
         verify(channel).basicAck(7L, false);
         verify(callbackNotifier, never()).notifyAsync(any(CallbackPayload.class));
@@ -118,9 +124,9 @@ class ProcedureConsumerRetryTest {
         consumer.onMessage(message, 7L, channel);
 
         verify(rabbitTemplate, never()).convertAndSend(
-                eq(ProcedureRetry.EXCHANGE_NAME), anyString(), any(ProcedureTaskMessage.class));
+                eq(TaskRetry.EXCHANGE_NAME), anyString(), any(ProcedureTaskMessage.class));
         verify(rabbitTemplate).convertAndSend(
-                ProcedureRetry.DEAD_EXCHANGE, ProcedureRetry.DLQ_ROUTING_KEY, message);
+                TaskRetry.DEAD_EXCHANGE, TaskRetry.Pipeline.PROCEDURE.dlqRoutingKey(), message);
         ArgumentCaptor<ProcedureDeadLetter> parked = ArgumentCaptor.forClass(ProcedureDeadLetter.class);
         verify(deadLetterMapper).upsert(parked.capture());
         Assertions.assertEquals(9L, parked.getValue().getTaskId());
@@ -141,9 +147,9 @@ class ProcedureConsumerRetryTest {
         consumer.onMessage(message, 7L, channel);
 
         verify(rabbitTemplate, never()).convertAndSend(
-                eq(ProcedureRetry.EXCHANGE_NAME), anyString(), any(ProcedureTaskMessage.class));
+                eq(TaskRetry.EXCHANGE_NAME), anyString(), any(ProcedureTaskMessage.class));
         verify(rabbitTemplate).convertAndSend(
-                ProcedureRetry.DEAD_EXCHANGE, ProcedureRetry.DLQ_ROUTING_KEY, message);
+                TaskRetry.DEAD_EXCHANGE, TaskRetry.Pipeline.PROCEDURE.dlqRoutingKey(), message);
         verify(deadLetterMapper).upsert(any(ProcedureDeadLetter.class));
         verify(channel).basicAck(7L, false);
     }

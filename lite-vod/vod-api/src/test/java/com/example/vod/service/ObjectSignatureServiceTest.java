@@ -31,7 +31,8 @@ class ObjectSignatureServiceTest {
     void setUp() {
         mediaMapper = mock(MediaMapper.class);
         minioStorage = mock(MinioStorage.class);
-        service = new ObjectSignatureService(mediaMapper, minioStorage);
+        service = new ObjectSignatureService(mediaMapper, minioStorage,
+                TestFixtures.guard(mediaMapper), TestFixtures.quota(mediaMapper), TestFixtures.metrics());
     }
 
     @Test

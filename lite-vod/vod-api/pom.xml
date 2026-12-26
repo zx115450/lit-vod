@@ -40,6 +40,15 @@
             <artifactId>spring-boot-starter-validation</artifactId>
         </dependency>
 
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
+
         <!-- 公共模块：MinIO 封装、媒资领域模型、消息体与队列声明、MyBatis TypeHandler -->
         <dependency>
             <groupId>com.example.vod</groupId>

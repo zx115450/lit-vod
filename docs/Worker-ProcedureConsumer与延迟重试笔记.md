@@ -2,7 +2,10 @@
 
 > 对应代码：  
 > - `vod-worker/.../consumer/ProcedureConsumer.java`  
-> - `vod-common/.../messaging/ProcedureRetry.java`  
+> - `vod-worker/.../consumer/DocumentSplitConsumer.java`  
+> - `vod-worker/.../consumer/ThumbnailConsumer.java`  
+> - `vod-common/.../messaging/TaskRetry.java`（`ProcedureRetry` 仅保留转码侧常量）  
+> - `vod-worker/.../consumer/TaskRetrySupport.java`（三条队列共用的重试 / 停放组件）  
 > - `vod-common/.../messaging/RabbitConfig.java`  
 > 相关步骤：[09-Worker 转码闭环](./05-分步实现指南/09-Worker转码闭环.md)。
 
@@ -34,11 +37,11 @@
 
 失败时（普通异常）：
 
-1. 任务 / 媒资标 FAILED
-2. `attempt < maxAttempts` → 发到 `vod.retry` 对应等待队列 → **ACK 当前消息**
-3. 次数用尽 → 发到 `vod.dead` / `vod.procedure.dlq` → 失败回调 → ACK
+1. 媒资标 FAILED；还能重试时任务回到 PENDING，次数用尽则任务 FAILED
+2. `attempt < maxAttempts` → `TaskRetrySupport` 发到 `vod.retry` 对应等待队列 → **ACK 当前消息**
+3. 次数用尽 → 落死信表，发到 `vod.dead` / `vod.procedure.dlq` → 失败回调 → ACK
 
-注意：本类**不**调用 `basicNack`；重试靠「ACK + 另发一条到等待队列」。
+注意：消费者**不**调用 `basicNack`；重试靠「ACK + 另发一条到等待队列」。三条队列都走同一个 `TaskRetrySupport.completeFailure`。
 
 ### ACK 第二个参数
 
@@ -63,7 +66,7 @@ channel.basicAck(deliveryTag, false);
 
 三个队列共用 `vod.direct`，靠不同 routingKey 分流。
 
-**延迟重试只服务转码**：`vod.procedure`。文档 / 图片两条线不用 `ProcedureRetry`。
+三条业务队列共用 `TaskRetry`：同一套 `vod.retry` / `vod.dead`，各自独立等待队列和 DLQ。
 
 ---
 
@@ -74,9 +77,9 @@ channel.basicAck(deliveryTag, false);
 | 组件 | 名称 | 作用 |
 | --- | --- | --- |
 | 重试交换机 | `vod.retry` | 失败后先发到这里 |
-| 等待队列 | `vod.procedure.retry.{N}ms` | 无人消费，只「睡」TTL |
+| 等待队列 | `{业务队列}.retry.{N}ms` | 无人消费，只「睡」TTL |
 | 死信交换机 | `vod.dead` | 次数用尽后走这里 |
-| 死信队列 | `vod.procedure.dlq` | 停放，不再回流业务队列 |
+| 死信队列 | `vod.procedure.dlq` / `vod.document.split.dlq` / `vod.image.thumbnail.dlq` | 停放，不再回流业务队列 |
 
 ### 消息路径（`maxAttempts=3` 示例）
 
@@ -167,6 +170,11 @@ API 投递
 | 内容 | 路径 |
 | --- | --- |
 | 消费者主流程 | `video/lite-vod/vod-worker/.../ProcedureConsumer.java` |
-| 重试拓扑声明 | `video/lite-vod/vod-common/.../ProcedureRetry.java` |
+| 重试拓扑声明 | `video/lite-vod/vod-common/.../TaskRetry.java` |
+| 转码侧常量 | `video/lite-vod/vod-common/.../ProcedureRetry.java` |
+| 三条队列共用重试组件 | `video/lite-vod/vod-worker/.../TaskRetrySupport.java` |
+| 人工重放 | `POST /internal/medias/{fileId}/replay`（debug：`POST /vod/medias/{fileId}/replay`） |
 | 业务队列 / 交换机 | `video/lite-vod/vod-common/.../RabbitConfig.java` |
 | ABR 档位码率 | `video/lite-vod/vod-common/.../AbrProperties.java` |
+
+已有库需执行 `lite-vod/sql/alter_task_dead_letter.sql`，并重启 Worker 以声明新的等待队列和 DLQ。

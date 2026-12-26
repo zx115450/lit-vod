@@ -8,6 +8,7 @@ import com.example.vod.worker.config.WorkerProperties;
 import com.example.vod.worker.process.CommandRunner;
 import com.example.vod.worker.process.CommandResult;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.extern.slf4j.Slf4j;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
@@ -59,6 +60,12 @@ public class VodWorkerApplication {
         verifyCommand("ffmpeg", List.of("ffmpeg", "-version"));
         verifyCommand("ffprobe", List.of("ffprobe", "-version"));
         log.info("worker started, ffmpeg & ffprobe verified");
+    }
+
+    @PreDestroy
+    public void onStop() {
+        log.info("worker shutting down, destroying running ffmpeg if any");
+        commandRunner.destroyCurrent();
     }
 
     private void verifyCommand(String name, List<String> command) {

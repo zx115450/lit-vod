@@ -3,11 +3,13 @@ package com.example.vod;
 import com.example.vod.common.config.AbrProperties;
 import com.example.vod.common.config.PreviewProperties;
 import com.example.vod.config.InternalProperties;
+import com.example.vod.config.LifecycleProperties;
 import com.example.vod.config.PlaySignProperties;
 import com.example.vod.config.UploadProperties;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * vod-api 主类。
@@ -19,12 +21,14 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
  * （切片上下文没有 DataSource / SqlSessionFactory，mapper bean 会初始化失败）。
  */
 @SpringBootApplication
+@EnableScheduling
 @EnableConfigurationProperties({
         PlaySignProperties.class,
         UploadProperties.class,
         AbrProperties.class,
         PreviewProperties.class,
-        InternalProperties.class
+        InternalProperties.class,
+        LifecycleProperties.class
 })
 public class VodApiApplication {
     public static void main(String[] args) {

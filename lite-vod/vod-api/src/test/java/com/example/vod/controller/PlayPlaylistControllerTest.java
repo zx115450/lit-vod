@@ -1,6 +1,7 @@
 package com.example.vod.controller;
 
 import com.example.vod.gateway.PlayPathSupport;
+import com.example.vod.service.InternalTokenValidator;
 import com.example.vod.service.PlayAuthService;
 import com.example.vod.service.PlayPlaylistService;
 import org.junit.jupiter.api.Test;
@@ -34,6 +35,9 @@ class PlayPlaylistControllerTest {
 
     @MockBean
     private PlayAuthService playAuthService;
+
+    @MockBean
+    private InternalTokenValidator tokenValidator;
 
     @MockBean
     private PlayPlaylistService playPlaylistService;
